@@ -51,7 +51,37 @@ def update_triggerlog(conn, triggerlog_directory, sql_directory):
             logging.info(f'Trigger log for Run {res[0][3]} ({log_name}) has new file size on disk and will be reprocessed.')
 
 
-def update_triggerdata(conn, triggerlog_directory, sql_directory):
+def drop_identical_duplicates(triggers, run):
+    """
+    Removes exact repeats of the same trigger record from a parsed log.
+    Only fully identical records are collapsed: if an event number appears
+    more than once with different content, nothing is removed.
+
+    Parameters
+    ----------
+    triggers: list
+        The parsed triggers (tuples) for a single run.
+    run: int
+        The run number corresponding to the triggers.
+
+    Returns
+    -------
+    The list of unique triggers (first occurrence kept, order preserved),
+    or None if an event number repeats with different content.
+    """
+    unique = list(dict.fromkeys(triggers))
+    seen = set()
+    for t in unique:
+        if t[2] in seen:  # t[2] = event_no
+            logging.error(f'Run {run}: event {t[2]} repeated with different content. '
+                          f'Not deduplicating, run left unprocessed.')
+            return None
+        seen.add(t[2])
+    logging.warning(f'Run {run}: dropped {len(triggers) - len(unique)} identical duplicate triggers.')
+    return unique
+
+
+def update_triggerdata(conn, triggerlog_directory, sql_directory, dedup_runs=frozenset()):
     """
     Checks for unprocessed log files in the trigger log table, then parses any
     log files found. Information from the trigger log files will be stored to
@@ -67,6 +97,9 @@ def update_triggerdata(conn, triggerlog_directory, sql_directory):
         The path to the directory containing the trigger logs.
     sql_directory: str
         The path to the directory containing the SQL queries
+    dedup_runs: set of int
+        Runs for which exact duplicate triggers in the log are dropped
+        before insertion (see drop_identical_duplicates).
 
     Returns
     -------
@@ -82,6 +115,12 @@ def update_triggerdata(conn, triggerlog_directory, sql_directory):
 
         triggers = parse_trigger_log(triggerlog_directory+r[0], r[3])
         run = r[3]
+
+        if run in dedup_runs:
+            deduped = drop_identical_duplicates(triggers, run)
+            if deduped is None:
+                continue
+            triggers = deduped
 
         command(curs, sql_directory+'select_triggerdata_runnumber.sql', (run,))
         existing_triggers = [(e[0], str(e[2])) for e in curs.fetchall()]
